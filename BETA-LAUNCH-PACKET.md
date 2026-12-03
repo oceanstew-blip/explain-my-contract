@@ -14,7 +14,7 @@ decision is important.
 
 For privacy, do not upload a contract that belongs to someone else unless you
 are authorized to share it. The original PDF is not retained. Extracted text is
-sent to Gemini for analysis and may be sent to OpenAI if Gemini is unavailable.
+sent to OpenAI for analysis and may be sent to Gemini if OpenAI is unavailable.
 The resulting report is stored temporarily in Supabase and accessed through a
 private link. Anyone with that link can open the report, so it should not be
 forwarded. Reports awaiting checkout are available for 24 hours; reports

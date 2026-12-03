@@ -19,7 +19,7 @@ export default function PrivacyAndSupportPage() {
 
         <section>
           <h2>How your information is handled</h2>
-          <p><strong>The original PDF is not retained.</strong> Text extracted from it is sent to Google Gemini for analysis. If Gemini is unavailable, it may be sent to OpenAI as a backup. The resulting report is temporarily stored in Supabase.</p>
+          <p><strong>The original PDF is not retained.</strong> Text extracted from it is sent to OpenAI for analysis. If OpenAI is unavailable, it may be sent to Google Gemini as a backup. The resulting report is temporarily stored in Supabase.</p>
           <p>Only upload a contract you are authorized to share. Do not email contracts, report links, or extracted text to support.</p>
         </section>
 

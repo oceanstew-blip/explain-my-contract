@@ -4,6 +4,7 @@ import "pdf-parse/worker";
 import { GoogleGenAI } from "@google/genai";
 import { PDFParse } from "pdf-parse";
 import { z } from "zod";
+import { analyzeWithFallback } from "@/lib/analysis-providers";
 import { streamAnalysisResponse } from "@/lib/analysis-stream";
 import { hasReadablePdfText, pdfInputErrorMessage } from "@/lib/pdf-input-error";
 
@@ -30,9 +31,6 @@ import {
 } from "@/lib/gemini-output";
 import {
   getGeminiModelCandidates,
-  isGeminiAbortError,
-  isGeminiNetworkError,
-  isGeminiRequestRejected,
   isRetryableGeminiError,
   withGeminiRetry,
 } from "@/lib/gemini-retry";
@@ -66,9 +64,10 @@ const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024;
 const MAX_EXTRACTED_CHARACTERS = 750_000;
 // Netlify allows 60 seconds for a synchronous function. Keep both providers
 // inside that shared window, with enough time left to persist the report.
-// Leave persistence/response headroom inside Netlify's 60-second limit.
-const GEMINI_FALLBACK_TIMEOUT_MS = 10_000;
-const OPENAI_FALLBACK_TIMEOUT_MS = 45_000;
+// OpenAI runs first.
+const OPENAI_PRIMARY_TIMEOUT_MS = 40_000;
+// Gemini, the fallback, gets whatever is left before this point.
+const PROVIDER_DEADLINE_MS = 50_000;
 
 function sanitizeFileName(name: string): string {
   const baseName = name.split(/[\\/]/).pop() ?? "contract.pdf";
@@ -327,121 +326,16 @@ async function analyzeRequest(request: Request): Promise<Response> {
     });
     const geminiModels = getGeminiModelCandidates(environment.GEMINI_MODEL);
 
-    let validatedResult: AnalysisResult;
+    const openAIApiKey = environment.OPENAI_API_KEY;
+    const providersStartedAt = Date.now();
+    let provider = "openai";
 
-    try {
-      validatedResult = await withGeminiRetry(
-        async ({ attempt }) => {
-          const geminiResponse = await gemini.models.generateContent({
-            model: geminiModels[attempt - 1],
-            contents: [
-              {
-                role: "user",
-                parts: [
-                  {
-                    text: [
-                      analysisConfig.userInstruction,
-                      "",
-                      "<contract_text>",
-                      extractedText,
-                      "</contract_text>",
-                    ].join("\n"),
-                  },
-                ],
-              },
-            ],
-            config: {
-              abortSignal: request.signal,
-              httpOptions: {
-                // The SDK otherwise retries up to five times internally,
-                // consuming the time reserved for the independent fallback.
-                retryOptions: { attempts: 1 },
-                timeout: environment.OPENAI_API_KEY
-                  ? Math.min(
-                      environment.GEMINI_REQUEST_TIMEOUT_MS,
-                      GEMINI_FALLBACK_TIMEOUT_MS,
-                    )
-                  : environment.GEMINI_REQUEST_TIMEOUT_MS,
-              },
-              systemInstruction: analysisConfig.systemPrompt,
-              temperature: 0,
-              maxOutputTokens: 8_000,
-              responseMimeType: "application/json",
-              responseJsonSchema: analysisConfig.geminiJsonSchema,
-            },
-          });
-
-          return parseAndValidateGeminiOutput(
-            geminiResponse.text,
-            (value) =>
-              validateAnalysisResult(intent, value, {
-                contractText: extractedText,
-                deriveFlagCount: true,
-              }),
-          );
-        },
-        {
-          // Preserve the serverless execution window for the independent
-          // provider fallback instead of exhausting it on same-provider
-          // retries. Deployments without OpenAI configured still try each
-          // Gemini candidate before returning an availability error.
-          maxAttempts: environment.OPENAI_API_KEY ? 1 : geminiModels.length,
-          onRetry: ({ attempt, delayMs, status }) => {
-            logServerFailure({
-              level: "warn",
-              event: "gemini_retry",
-              requestId,
-              route: "/api/analyze",
-              error: null,
-              metadata: {
-                attempt,
-                delay_ms: delayMs,
-                failed_model: geminiModels[attempt - 1],
-                next_model: geminiModels[attempt],
-                status: status ?? null,
-              },
-            });
-          },
-        },
-      );
-    } catch (geminiError) {
-      const providerTimedOut =
-        isGeminiAbortError(geminiError) && !request.signal.aborted;
-      const providerNetworkFailed = isGeminiNetworkError(geminiError);
-      const providerRejectedRequest = isGeminiRequestRejected(geminiError);
-      if (
-        !environment.OPENAI_API_KEY ||
-        (!isRetryableGeminiError(geminiError) &&
-          !providerTimedOut &&
-          !providerNetworkFailed &&
-          !providerRejectedRequest)
-      ) {
-        throw geminiError;
-      }
-
-      logServerFailure({
-        level: "warn",
-        event: "analysis_provider_fallback",
-        requestId,
-        route: "/api/analyze",
-        error: geminiError,
-        metadata: {
-          from_provider: "google_gemini",
-          to_provider: "openai",
-          model: environment.OPENAI_MODEL,
-        },
-      });
-
-      const openAIApiKey = environment.OPENAI_API_KEY;
-      // Schema retries share one fallback budget rather than restarting it.
-      const fallbackSignal = AbortSignal.any([
-        request.signal,
-        AbortSignal.timeout(OPENAI_FALLBACK_TIMEOUT_MS),
-      ]);
-      validatedResult = await generateAndValidateOpenAIAnalysis({
+    // Schema retries share one time budget rather than restarting it.
+    const analyzeWithOpenAI = (apiKey: string) => (signal: AbortSignal) =>
+      generateAndValidateOpenAIAnalysis({
         generate: (retryInstruction) =>
           generateOpenAIAnalysis({
-            apiKey: openAIApiKey,
+            apiKey,
             model: environment.OPENAI_MODEL,
             systemPrompt: analysisConfig.systemPrompt,
             userInstruction: [analysisConfig.userInstruction, retryInstruction]
@@ -450,10 +344,10 @@ async function analyzeRequest(request: Request): Promise<Response> {
             contractText: extractedText,
             jsonSchema: analysisConfig.jsonSchema,
             requestId,
-            requestSignal: fallbackSignal,
+            requestSignal: signal,
             timeoutMs: Math.min(
               environment.OPENAI_REQUEST_TIMEOUT_MS,
-              OPENAI_FALLBACK_TIMEOUT_MS,
+              OPENAI_PRIMARY_TIMEOUT_MS,
             ),
           }),
         validate: (openAIOutput) =>
@@ -487,7 +381,106 @@ async function analyzeRequest(request: Request): Promise<Response> {
           });
         },
       });
-    }
+
+    const analyzeWithGemini = () => {
+      provider = "google_gemini";
+      return withGeminiRetry(
+        async ({ attempt }) => {
+          const geminiResponse = await gemini.models.generateContent({
+            model: geminiModels[attempt - 1],
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  {
+                    text: [
+                      analysisConfig.userInstruction,
+                      "",
+                      "<contract_text>",
+                      extractedText,
+                      "</contract_text>",
+                    ].join("\n"),
+                  },
+                ],
+              },
+            ],
+            config: {
+              abortSignal: request.signal,
+              httpOptions: {
+                // The SDK otherwise retries up to five times internally,
+                // consuming the shared time budget.
+                retryOptions: { attempts: 1 },
+                timeout: openAIApiKey
+                  ? Math.min(
+                      environment.GEMINI_REQUEST_TIMEOUT_MS,
+                      Math.max(1_000, PROVIDER_DEADLINE_MS - (Date.now() - providersStartedAt)),
+                    )
+                  : environment.GEMINI_REQUEST_TIMEOUT_MS,
+              },
+              systemInstruction: analysisConfig.systemPrompt,
+              temperature: 0,
+              maxOutputTokens: 8_000,
+              responseMimeType: "application/json",
+              responseJsonSchema: analysisConfig.geminiJsonSchema,
+            },
+          });
+
+          return parseAndValidateGeminiOutput(
+            geminiResponse.text,
+            (value) =>
+              validateAnalysisResult(intent, value, {
+                contractText: extractedText,
+                deriveFlagCount: true,
+              }),
+          );
+        },
+        {
+          // As the fallback, Gemini gets one attempt. Deployments without
+          // OpenAI configured still try each Gemini candidate before
+          // returning an availability error.
+          maxAttempts: openAIApiKey ? 1 : geminiModels.length,
+          onRetry: ({ attempt, delayMs, status }) => {
+            logServerFailure({
+              level: "warn",
+              event: "gemini_retry",
+              requestId,
+              route: "/api/analyze",
+              error: null,
+              metadata: {
+                attempt,
+                delay_ms: delayMs,
+                failed_model: geminiModels[attempt - 1],
+                next_model: geminiModels[attempt],
+                status: status ?? null,
+              },
+            });
+          },
+        },
+      );
+    };
+
+    const validatedResult: AnalysisResult = await analyzeWithFallback({
+      primary: openAIApiKey ? analyzeWithOpenAI(openAIApiKey) : undefined,
+      fallback: analyzeWithGemini,
+      requestSignal: request.signal,
+      primaryTimeoutMs: OPENAI_PRIMARY_TIMEOUT_MS,
+      onFallback: (openAIError) =>
+        logServerFailure({
+          level: "warn",
+          event: "analysis_provider_fallback",
+          requestId,
+          route: "/api/analyze",
+          error: openAIError,
+          metadata: {
+            from_provider: "openai",
+            to_provider: "google_gemini",
+            model: environment.OPENAI_MODEL,
+          },
+        }),
+    });
+    console.info(
+      JSON.stringify({ event: "analysis_completed", request_id: requestId, provider }),
+    );
 
     const preview = createAnalysisPreview(validatedResult);
     const recoveryToken = createReportRecoveryToken();

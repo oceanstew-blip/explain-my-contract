@@ -1067,7 +1067,7 @@ export default function Home() {
           <div className="handling-lead"><h2>How your contract is handled</h2><p>Clear language about what happens to your information.</p></div>
           <div className="handling-copy">
             <p><strong>Your original PDF is not retained.</strong></p>
-            <p>Text extracted from the contract is sent to Google Gemini for analysis. If Gemini is unavailable, it may be sent to OpenAI as a backup. The resulting report is temporarily stored in Supabase and automatically expires.</p>
+            <p>Text extracted from the contract is sent to OpenAI for analysis. If OpenAI is unavailable, it may be sent to Google Gemini as a backup. The resulting report is temporarily stored in Supabase and automatically expires.</p>
             <p>Your report is accessed through a private link. Anyone who has that link can access it, so do not share it with anyone you do not want to see it.</p>
           </div>
         </section>
@@ -1083,7 +1083,7 @@ export default function Home() {
             <details><summary>Is this legal advice?</summary><p>No. The report is educational and designed to help you understand the language and structure of your contract. It is not a substitute for advice from a qualified attorney.</p></details>
             <details><summary>Will it tell me whether I should sign?</summary><p>No. It helps you understand the terms, obligations, deadlines, restrictions, and other provisions so you can decide what questions you want answered.</p></details>
             <details><summary>Can I use it if I already signed?</summary><p>Yes. The report can help you understand what the contract says, identify obligations or deadlines that may still matter, and spot terms to research or discuss with an attorney.</p></details>
-            <details><summary>Is my contract stored?</summary><p>The original PDF is not retained. Extracted contract text is sent to Google Gemini for analysis and may be sent to OpenAI if Gemini is unavailable. The resulting report is temporarily stored in Supabase before it automatically expires.</p></details>
+            <details><summary>Is my contract stored?</summary><p>The original PDF is not retained. Extracted contract text is sent to OpenAI for analysis and may be sent to Google Gemini if OpenAI is unavailable. The resulting report is temporarily stored in Supabase before it automatically expires.</p></details>
             <details><summary>Who can see my report?</summary><p>The report is available through a private link. Anyone with that link can access it, so do not share it with anyone you do not want to see the report.</p></details>
             <details><summary>Can the report be wrong?</summary><p>AI-generated analysis can miss context or misunderstand contract language. For important decisions, verify key terms against the original contract and consult an attorney when appropriate.</p></details>
           </div>
